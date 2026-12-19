@@ -2,6 +2,10 @@
 /target/
 **/target/
 
+# Locally downloaded official Luau toolchains (accuracy_check.py discovery)
+luau-tools/
+luau-0736/
+
 # Member-crate lock files. The workspace-root Cargo.lock is the single source of
 # truth and IS committed, so downloads build against pinned, reproducible deps.
 /*/Cargo.lock
