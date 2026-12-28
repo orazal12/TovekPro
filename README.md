@@ -1,11 +1,49 @@
-<h1><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/tovek-logo-dark.svg">
-  <img alt="TovekPro" src="docs/assets/brand/tovek-logo.svg" height="64">
-</picture></h1>
+# TovekPro 3.0.0
 
 **TovekPro — an ultra-readable, high-performance Luau decompiler.** Forked from [Tovek V2.7](https://github.com/Kiet1308/Tovek) (itself a fork of [medal](https://github.com/Stefanuk12/medal-decompiler)).
 
-### What's new in TovekPro
+**[Download web-server.exe for Windows x64](https://github.com/orazal12/TovekPro/releases/download/v3.0.0/web-server.exe)** · [Release notes and checksums](https://github.com/orazal12/TovekPro/releases/tag/v3.0.0)
+
+## Local HTTP server
+
+Run `web-server.exe` to listen on `127.0.0.1:3000`. All three routes use **TovekPro's integrated V3 engine by default**. Existing clients keep their request formats and can still send `X-Decompile-Flags: PRO` for the compact readability preset. The engine choice and the PRO preset are independent.
+
+| HTTP header | Effect |
+| --- | --- |
+| `X-Decompile-Engine: v3` | Integrated V3 engine, also selected when the header is absent |
+| `X-Decompile-Engine: classic` | Original TovekPro engine for this request, including every item of a batch |
+| `X-Decompile-Flags: PRO` | Compact expressions, standard library assumptions, no NaNs and clean comments |
+
+The PRO preset can change comparisons involving NaN. Omit it for scripts that rely on NaN semantics. Use `web-server.exe --version` or `web-server.exe --license` without starting the listener.
+
+## Native engines
+
+The new engine is adapted from [Tovek v3.0 at b05df199](https://github.com/Kiet1308/Tovek/tree/b05df1990f7966251529aff0f36f067b37a13726/luau-lifter). The `tovek-v3` crate includes the upstream engine and fixtures alongside the original TovekPro pipeline. Both engines support the PRO preset. V3 now uses `__className` for class names and recovers multiple results of signal waits, such as `local time, dt = RunService.Stepped:Wait()`. Classic also uses event signatures for waits and accepts raw or base64 files.
+
+The CLI keeps its classic default. Use the `v3` subcommand for V3. Folder inputs may end in `.lua`, `.luac`, `.luauc` or `.bin`. The separate WebAssembly Worker still uses the classic pipeline.
+
+```sh
+luau-lifter v3 input.luac --pro -o output.luau
+luau-lifter v3 decompile-folder input output --pro
+luau-lifter input.luac --pro -o classic.luau
+```
+
+V3 folder runs can infer names across scripts. Use `--no-game-names` to isolate them or `--no-library-names` to disable public library naming. V3 binding provenance uses schema 2.
+
+## Build and compare
+
+For the Windows x64 release, run `pwsh -File scripts/build_windows_server.ps1` with the MSVC toolchain and Windows SDK installed. This embeds TovekPro version information and links the Visual C++ runtime statically. The executable is in `target/x86_64-pc-windows-msvc/release/`.
+
+To compare the two engines on the [five Luau programs](benchmarks/luau), put Luau 0.736's `luau` and `luau-compile` in `luau-tools/` and run these commands from the repository root.
+
+```sh
+cargo build --release --locked -p luau-lifter --bin luau-lifter --example compare_engines
+python scripts/compare_engines.py --tools luau-tools --out target/comparison --opt 1 --rounds 101
+```
+
+The runner compiles with `-g0`, recompiles each engine's output and compares stdout with the original. It reports median and p95 in-memory timings after warmup, alternating the engines on the same bytecode. It also counts distinct numbered placeholders per script. These are checks on this sample, not a proof of equivalence for other inputs.
+
+### TovekPro classic features
 
 - **Deeper variable, parameter, and class naming:**
   - Recovers OOP class names from `__className` fields and strict metatable errors (`Attempt to get Connection::%s` -> `Connection`, `Signal`), preserves PascalCase on class tables (`Error` instead of `err`), and names non-empty class tables and 2-step `local self = {}; ...; setmetatable(self, Class)` constructors cleanly.
