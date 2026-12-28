@@ -102,7 +102,7 @@ pub fn run(
     work.sort_by(|a, b| a.rel.as_bytes().cmp(b.rel.as_bytes()));
 
     if work.is_empty() {
-        eprintln!("no .lua files found under {}", src.display());
+        eprintln!("no bytecode files found under {}", src.display());
     }
 
     let generation_lock = match acquire_output_generation_lock(&out_root) {
@@ -326,7 +326,7 @@ scope-files={scope_files} regression-fail={regression_fail} total-output-lines={
         );
     }
 
-    if !discovery_failures.is_empty()
+    if valid == 0 || !discovery_failures.is_empty()
         || invalid != 0
         || decode_fail != 0
         || decompile_fail != 0

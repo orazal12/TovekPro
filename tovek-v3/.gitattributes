@@ -1,0 +1,4 @@
+# Keep upstream fixtures byte-for-byte, including mixed line endings.
+tests/fixtures/** -text whitespace=cr-at-eol
+*.luaubc binary
+*.table binary

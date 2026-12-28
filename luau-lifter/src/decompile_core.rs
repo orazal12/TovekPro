@@ -200,7 +200,9 @@ pub(crate) fn build_work_with_extension(
         match entry {
             Ok(entry) => {
                 if entry.file_type().is_file()
-                    && entry.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lua"))
+                    && entry.path().extension().is_some_and(|x| {
+                        tovek_v3::saved::ENDINGS.iter().any(|ext| x.eq_ignore_ascii_case(ext))
+                    })
                 {
                     files.push(entry.into_path());
                 }
@@ -1418,9 +1420,10 @@ fn decode_preloaded(
     cache: Option<&crate::decompile_cache::Cache>,
     memo: Option<&DuplicateMemo>,
 ) -> (Outcome, Option<String>, Option<AnalysisManifestEntry>, Option<GeneratedSourceRecord>) {
-    compact_wrapper_payload(text, b64);
-
-    if let Some(metadata) = w.volt_export.as_ref() {
+    // Manifest entries declare base64 and can intentionally contain source.
+    // Do not let automatic format detection bypass that contract.
+    let bytes = if let Some(metadata) = w.volt_export.as_ref() {
+        compact_wrapper_payload(text, b64);
         let declared = metadata
             .payload_size_bytes
             .expect("saved manifest work has payload_size_bytes");
@@ -1435,11 +1438,16 @@ fn decode_preloaded(
                 None,
             );
         }
-    }
+        BASE64_STANDARD.decode(b64.as_slice()).map(std::borrow::Cow::Owned)
+            .map_err(|error| format!("base64: {error}"))
+    } else {
+        let payload = tovek_v3::saved::payload(text, b64);
+        tovek_v3::saved::bytecode(text, payload)
+    };
 
-    let bytecode = match BASE64_STANDARD.decode(b64.as_slice()) {
+    let bytecode = match bytes {
         Ok(b) => b,
-        Err(e) => return (Outcome::Fail(format!("base64: {e}")), None, None, None),
+        Err(e) => return (Outcome::Fail(e), None, None, None),
     };
     if let Some(metadata) = w.volt_export.as_ref() {
         let declared = metadata

@@ -1,3 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::NativeEngine;
+
 mod deserializer;
 mod instruction;
 mod lifter;

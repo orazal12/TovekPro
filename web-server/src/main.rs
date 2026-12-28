@@ -1,4 +1,5 @@
-//! HTTP decompiler server for the executor → server workflow.
+//! TovekPro HTTP server. Every route uses the integrated V3 engine by default.
+//! Send X-Decompile-Engine: classic for the original TovekPro pipeline.
 //!
 //! Routes:
 //!   * `POST /decompile`        — one script, base64-encoded body (legacy; unchanged).
@@ -32,7 +33,7 @@ use axum::{
 use base64::prelude::*;
 use http_body::Body as _;
 use luau_lifter::{
-    decompile_batch_with_options as lib_decompile_batch_with_options, BatchInput, DecompileOptions,
+    BatchInput, DecompileOptions, NativeEngine,
     STRICT_NO_SYNTHETIC_CONTROL,
 };
 use serde::{Deserialize, Serialize};
@@ -211,7 +212,20 @@ impl FromRequest<AppState> for AdmittedBody {
     }
 }
 
+const PRODUCT: &str = concat!("TovekPro web-server ", env!("CARGO_PKG_VERSION"));
+
 fn main() -> Result<(), io::Error> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version" | "-V") => {
+            println!("{PRODUCT}");
+            return Ok(());
+        }
+        Some("--license") => {
+            print!("{}", include_str!("../../LICENSE.txt"));
+            return Ok(());
+        }
+        _ => {}
+    }
     // Every decompile runs on a blocking thread and rayon's workers: both get
     // the decompile stack, or a long `elseif` chain overflows it and aborts
     // the server (a 900-arm chain did with the default 2 MiB).
@@ -251,7 +265,8 @@ async fn serve() -> Result<(), io::Error> {
 
     // Run the web server
     let listener = TcpListener::bind(BIND_ADDR).await?;
-    info!("🚀 Listening on {}", listener.local_addr()?);
+    info!("{PRODUCT} | V3 engine | http://{}", listener.local_addr()?);
+    info!("Use X-Decompile-Engine: classic for the original TovekPro engine.");
     info!("Decompiling on {} threads ({THREADS_ENV} to change).", rayon::current_num_threads());
     axum::serve(listener, app).await
 }
@@ -337,7 +352,7 @@ async fn decompile(
         let bytecode = BASE64_STANDARD.decode(body)?;
         let script_name = headers.get("x-script-name").and_then(|value| value.to_str().ok());
         let options = parse_options_headers(&headers)?;
-        let source = luau_lifter::try_decompile_bytecode_with_options(&bytecode, 203, script_name, options)
+        let source = parse_engine(&headers)?.source(&bytecode, 203, script_name, options)
             .map_err(Error::BadRequest)?;
         info!("Successfully decompiled bytecode.");
         Ok(source)
@@ -353,12 +368,13 @@ async fn decompile_raw(
 ) -> Result<String, Error> {
     let script_name = header_string(&headers, "x-script-name");
     let key = parse_key_header(&headers)?;
+    let engine = parse_engine(&headers)?;
     let options = parse_options_headers(&headers)?;
     // `Bytes` is already `'static + Send`; move it straight into the blocking task
     // (it derefs to `&[u8]`) so there's no extra copy of the bytecode. The try
     // API catches parsing, lifting and formatting panics as per-item errors.
     let result = run_admitted_work(admission, move || {
-        luau_lifter::try_decompile_bytecode_with_options(&body, key, script_name.as_deref(), options)
+        engine.source(&body, key, script_name.as_deref(), options)
     })
     .await?;
     // A decompile/deserialize failure on the single route has no per-item channel,
@@ -386,7 +402,7 @@ async fn decompile_batch(
         let items = parse_batch_request(&headers, &body)?;
         // JSON items own their decoded bytecode; MDB1 items share the body.
         drop(body);
-        let results = decompile_parsed_batch(items);
+        let results = decompile_parsed_batch(items, parse_engine(&headers)?);
         let ok_count = results.iter().filter(|r| r.ok).count();
         info!("Batch decompiled {} scripts ({ok_count} ok).", results.len());
         Ok(batch_response(results, ok_count))
@@ -747,7 +763,7 @@ fn take<'a>(buf: &'a [u8], pos: &mut usize, n: usize) -> Option<&'a [u8]> {
 /// Decompile the ready items in parallel (via the library's deterministic,
 /// order-preserving batch path) and weave the already-failed items
 /// back in, producing one index-aligned result per input.
-fn decompile_parsed_batch(items: Vec<ParsedItem>) -> Vec<BatchResultItem> {
+fn decompile_parsed_batch(items: Vec<ParsedItem>, engine: NativeEngine) -> Vec<BatchResultItem> {
     let n = items.len();
     let mut results: Vec<Option<BatchResultItem>> = (0..n).map(|_| None).collect();
 
@@ -810,7 +826,7 @@ fn decompile_parsed_batch(items: Vec<ParsedItem>) -> Vec<BatchResultItem> {
                 script_name: r.script_name.as_deref(),
             })
             .collect();
-        lib_decompile_batch_with_options(&inputs, options)
+        engine.batch(&inputs, options)
     };
 
     for (r, outcome) in ready.into_iter().zip(outcomes) {
@@ -864,6 +880,15 @@ fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
         .get(name)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
+}
+
+fn parse_engine(headers: &HeaderMap) -> Result<NativeEngine, Error> {
+    match headers.get("x-decompile-engine").map(|value| value.as_bytes()) {
+        None => Ok(NativeEngine::V3),
+        Some(name) if name.eq_ignore_ascii_case(b"classic") => Ok(NativeEngine::Classic),
+        Some(name) if name.eq_ignore_ascii_case(b"v3") => Ok(NativeEngine::V3),
+        _ => Err(Error::BadRequest("x-decompile-engine must be classic or v3".into())),
+    }
 }
 
 fn parse_options_headers(headers: &HeaderMap) -> Result<DecompileOptions, Error> {
@@ -1006,16 +1031,53 @@ mod tests {
         trailing.push(0);
         assert!(parse_mdb1_batch(&trailing.into(), DecompileOptions::default()).is_err());
         drop(body);
-        let results = decompile_parsed_batch(items);
+        let results = decompile_parsed_batch(items, NativeEngine::Classic);
         assert!(results[0].ok);
         assert!(!results[1].ok);
+    }
+
+    #[test]
+    fn server_defaults_to_v3_and_allows_classic_per_request() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(parse_engine(&headers).unwrap(), NativeEngine::V3);
+        headers.insert("x-decompile-engine", "Classic".parse().unwrap());
+        assert_eq!(parse_engine(&headers).unwrap(), NativeEngine::Classic);
+        headers.insert("x-decompile-engine", "V3".parse().unwrap());
+        assert_eq!(parse_engine(&headers).unwrap(), NativeEngine::V3);
+    }
+
+    #[tokio::test]
+    async fn v3_uses_the_same_http_transports_and_rejects_unknown_engines() {
+        let state = AppState::new(1, 0, DEFAULT_QUEUE_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT);
+        let bytes = include_bytes!("../../luau-lifter/tests/fixtures/upvalue_analysis_nested_g0.luaubc");
+        let expected = NativeEngine::V3.source(bytes, 1, None, DecompileOptions::pro()).unwrap();
+        let request = axum::http::Request::post("/decompile/raw")
+            .header("x-encode-key", "1").header("x-decompile-engine", "V3")
+            .header("x-decompile-flags", "PRO").body(Body::from(bytes.as_slice())).unwrap();
+        let response = app(state.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(), expected);
+        let json = serde_json::json!({"key":1, "flags":"PRO", "scripts":[
+            {"bytecode":"!"}, {"bytecode":BASE64_STANDARD.encode(bytes)}
+        ]});
+        let request = axum::http::Request::post("/decompile/batch")
+            .header(CONTENT_TYPE, "application/json").header("x-decompile-engine", "v3")
+            .body(Body::from(json.to_string())).unwrap();
+        let response = app(state.clone()).oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["ok_count"], 1);
+        assert_eq!(data["results"][1]["decompilation"], expected);
+        let request = axum::http::Request::post("/decompile/raw").header("x-decompile-engine", "bogus")
+            .body(Body::from(bytes.as_slice())).unwrap();
+        assert_eq!(app(state).oneshot(request).await.unwrap().status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn transports_preserve_source_status_item_order_and_permit_release() {
         let state = AppState::new(1, 0, DEFAULT_QUEUE_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT);
         let good = bytecode();
-        let expected = luau_lifter::try_decompile_bytecode_with_options(
+        let expected = NativeEngine::V3.source(
             &good, DEFAULT_KEY, Some("Widget"), DecompileOptions::default()).unwrap();
         let encoded = BASE64_STANDARD.encode(&good);
         let json = serde_json::json!({"scripts": [

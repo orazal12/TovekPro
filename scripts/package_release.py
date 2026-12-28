@@ -65,10 +65,10 @@ def main():
     # releases use the product version directly, e.g. `v2.1` ("V2.1").
     if re.fullmatch(r'v2-v\d+\.\d+(?:\.\d+)?', args.tag):
         display = 'V2 ' + args.tag.removeprefix('v2-')
-    elif re.fullmatch(r'v2\.\d+(?:\.\d+)?', args.tag):
+    elif re.fullmatch(r'v[23]\.\d+(?:\.\d+)?', args.tag):
         display = 'V' + args.tag.removeprefix('v')
     else:
-        parser.error('expected a V2 release tag such as v2.1 or v2-v0.1')
+        parser.error('expected a TovekPro release tag such as v3.0.0 or v2.9')
     suffix = '.exe' if args.platform.startswith('windows') else ''
     cli = (args.bin_dir / ('luau-lifter' + suffix)).resolve()
     server = (args.bin_dir / ('web-server' + suffix)).resolve()
@@ -79,6 +79,11 @@ def main():
     fixture = ROOT / 'luau-lifter/tests/fixtures/cache_context.luaubc'
     output = subprocess.check_output([str(cli), str(fixture)], timeout=30)
     assert b'function Module.Read(' in output and b'return Module' in output, 'CLI fixture smoke test failed'
+    if args.tag.startswith("v3."):
+        assert subprocess.check_output([str(server), "--version"], text=True).strip() == (
+            f"TovekPro web-server {args.tag[1:]}"
+        )
+        output = subprocess.check_output([str(cli), "v3", str(fixture), "--script-name", ""], timeout=30)
     smoke_server(server, fixture.read_bytes(), output)
     name = f"TovekPro-{display.replace(' ', '-')}-{args.platform}"
     args.out.mkdir(parents=True, exist_ok=True)

@@ -1,11 +1,6 @@
 //! Parallel folder decompiler — the native replacement for `decompile_folder.sh`.
 //!
-//! Walks SRC for `*.lua` files (each a UniversalSynSaveInstance text wrapper:
-//! `--` comment header lines, then a base64 Luau-bytecode blob), decodes them
-//! exactly like the bash pipeline `grep -v '^--' | tr -d ' \t\r\n' | base64 -d`,
-//! decompiles in parallel with rayon, and mirrors the tree into OUT with every
-//! `.lua` renamed to `.luau`.
-//!
+//! Reads raw bytecode and base64 wrappers, then mirrors the source tree.
 //! The decode/decompile/write logic lives in [`crate::decompile_core`] so it is
 //! shared byte-for-byte with the `validate-folder` driver.
 
@@ -80,7 +75,7 @@ pub fn run_with_cache(
     };
 
     if work.is_empty() && inventory.total_scripts == 0 {
-        eprintln!("no .lua files found under {}", src.display());
+        eprintln!("no bytecode files found under {}", src.display());
     }
 
     let generation_lock = match acquire_output_generation_lock(&out_root) {
@@ -347,7 +342,7 @@ pub fn run_with_cache(
         rayon::current_num_threads()
     );
 
-    i32::from(fail > 0 || inventory.manifest_issue_count > 0)
+    i32::from(fail > 0 || inventory.manifest_issue_count > 0 || (export_manifest.is_none() && ok == 0))
 }
 
 #[derive(Serialize)]
@@ -372,18 +367,7 @@ const PRELOAD_BUDGET: usize = 64 << 20;
 /// before exact-byte memo lookup; invalid wrappers never reuse an artifact.
 fn payload_key(text: &[u8], compact: &mut Vec<u8>) -> (u64, usize) {
     use std::hash::Hasher;
-    // Most exporters write one already compact line. Borrow it rather than
-    // allocating/copying the complete payload merely to hash its bytes.
-    let line = text.strip_suffix(b"\r\n")
-        .or_else(|| text.strip_suffix(b"\n")).unwrap_or(text);
-    let payload = if !line.starts_with(b"--")
-        && !line.iter().any(|&byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-    {
-        line
-    } else {
-        crate::decompile_core::compact_wrapper_payload(text, compact);
-        compact.as_slice()
-    };
+    let payload = tovek_v3::saved::payload(text, compact);
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(payload);
     (hasher.finish(), payload.len())

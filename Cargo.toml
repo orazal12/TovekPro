@@ -6,6 +6,7 @@ members = [
     "lua51-lifter",
     "lua51-deserializer",
     "luau-lifter",
+    "tovek-v3",
     "restructure",
     "luau-worker",
     "web-server",

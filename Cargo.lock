@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "luau-lifter"
-version = "2.9.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "ast",
@@ -965,6 +965,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tovek-v3",
  "triomphe",
  "walkdir",
 ]
@@ -1659,6 +1660,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tovek-v3"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "itoa",
+ "libc",
+ "rayon",
+ "rustc-hash",
+ "ryu",
+ "serde",
+ "serde_json",
+ "sha2",
+ "walkdir",
+]
+
+[[package]]
 name = "tower"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1920,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "web-server"
-version = "2.9.0"
+version = "3.0.0"
 dependencies = [
  "axum",
  "base64",

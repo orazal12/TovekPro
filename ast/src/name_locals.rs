@@ -678,7 +678,22 @@ fn starts_with_connective(rest: &str) -> bool {
     CONNECTIVES.contains(&word.as_str())
 }
 
+fn signal_signature(value: &RValue) -> Option<&'static [Option<&'static str>]> {
+    match value {
+        RValue::Index(index) => crate::naming_api::roblox_event_parameters(index_key(index)?),
+        RValue::MethodCall(inner) | RValue::Select(Select::MethodCall(inner))
+            if matches!(inner.method.as_str(), "GetInstanceAddedSignal" | "GetInstanceRemovedSignal") =>
+        {
+            Some(&[Some("instance")])
+        }
+        _ => None,
+    }
+}
+
 fn method_call_hint(method_call: &MethodCall) -> Option<String> {
+    if method_call.method == "Wait" && method_call.arguments.is_empty() {
+        return signal_signature(&method_call.value)?.first()?.map(str::to_owned);
+    }
     let method = method_call.method.as_str();
     // Lookups carrying the name as a string argument:
     // obj:GetService("Players"), obj:FindFirstChild("Humanoid"), obj:WaitForChild("Remote")
@@ -4280,6 +4295,17 @@ impl Namer {
         if assign.left.len() < left_start + 2 {
             return;
         }
+        if let RValue::MethodCall(call) = rvalue
+            && call.method == "Wait" && call.arguments.is_empty()
+            && let Some(signature) = signal_signature(&call.value)
+        {
+            for (target, name) in assign.left[left_start..].iter().zip(signature) {
+                if let (Some(local), Some(name)) = (target.as_local(), name) {
+                    self.set_hint_str(local, name, 50);
+                }
+            }
+            return;
+        }
         let slots: &[(&str, u8)] = match rvalue {
             RValue::Call(call) | RValue::Select(Select::Call(call)) => {
                 let callee = match &*call.value {
@@ -5492,26 +5518,7 @@ impl Namer {
         ) {
             return;
         }
-        let signature: &'static [Option<&'static str>] = match &*method_call.value {
-            RValue::Index(index) => {
-                let Some(event) = index_key(index) else {
-                    return;
-                };
-                let Some(sig) = crate::naming_api::roblox_event_parameters(event) else {
-                    return;
-                };
-                sig
-            }
-            RValue::MethodCall(inner) | RValue::Select(Select::MethodCall(inner))
-                if matches!(
-                    inner.method.as_str(),
-                    "GetInstanceAddedSignal" | "GetInstanceRemovedSignal"
-                ) =>
-            {
-                &[Some("instance")]
-            }
-            _ => return,
-        };
+        let Some(signature) = signal_signature(&method_call.value) else { return };
         let Some(RValue::Closure(closure)) = method_call.arguments.first() else {
             return;
         };
@@ -10621,6 +10628,27 @@ mod tests {
         let mut block = Block(vec![connect]);
         name_locals(&mut block, true);
         assert_eq!(name_of(&p), "dt");
+    }
+
+    #[test]
+    fn wait_uses_the_event_signature_for_single_and_tuple_returns() {
+        for (event, expected) in [
+            ("Heartbeat", &["dt"][..]),
+            ("Stepped", &["time", "dt"][..]),
+            ("Seated", &["active", "seatPart"][..]),
+        ] {
+            let locals: Vec<_> = expected.iter().map(|_| RcLocal::default()).collect();
+            let signal = RValue::Index(Index::new(global("source"), string(event)));
+            let mut assign = Assign::new(
+                locals.iter().cloned().map(LValue::Local).collect(),
+                vec![method_call(signal, "Wait", vec![])],
+            );
+            assign.prefix = true;
+            let mut block = Block(vec![Statement::Assign(assign)]);
+            block.0.extend(locals.iter().map(use_local));
+            name_locals(&mut block, true);
+            assert_eq!(locals.iter().map(name_of).collect::<Vec<_>>(), expected);
+        }
     }
 
     #[test]

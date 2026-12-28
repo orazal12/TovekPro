@@ -23,7 +23,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Parser, Debug)]
-#[command(name = "TovekPro", about = "TovekPro — ultra-readable, high-performance Luau decompiler", version = "V2.9", author)]
+#[command(name = "TovekPro", about = "TovekPro — ultra-readable, high-performance Luau decompiler", version = concat!("V", env!("CARGO_PKG_VERSION")), author, after_help = SINGLE_FILE_USAGE)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -31,9 +31,9 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Decompile every saved-bytecode `.lua` file in a folder, in parallel.
+    /// Decompile raw or base64 .lua, .luac, .luauc and .bin files in parallel.
     ///
-    /// Each input is a UniversalSynSaveInstance text file (`--` comment header
+    /// Also accepts UniversalSynSaveInstance text files (`--` comment header
     /// then a base64 bytecode blob). The output tree mirrors SRC under OUT with
     /// every `.lua` renamed to `.luau`.
     DecompileFolder(FolderArgs),
@@ -45,7 +45,7 @@ enum Command {
 
 #[derive(clap::Args, Debug)]
 struct FolderArgs {
-    /// Source directory containing saved-bytecode `.lua` files.
+    /// Source directory containing raw or base64 bytecode files.
     src: PathBuf,
     /// Output directory (mirrors SRC; `.lua` -> `.luau`).
     out: PathBuf,
@@ -138,7 +138,7 @@ struct FolderArgs {
 
 #[derive(clap::Args, Debug)]
 struct ValidateArgs {
-    /// Source directory containing saved-bytecode `.lua` files.
+    /// Source directory containing raw or base64 bytecode files.
     src: PathBuf,
     /// Output directory (mirrors SRC; `.lua` -> `.luau`).
     out: PathBuf,
@@ -203,6 +203,10 @@ struct ValidateArgs {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("v3")) {
+        return tovek_v3::cli::run();
+    }
+
     // One global quiet panic hook for the whole process (see lib.rs). Caught
     // per-function panics stay silent and the parallel driver stays race-free.
     luau_lifter::install_quiet_panic_hook();
@@ -410,11 +414,11 @@ mod policy_tests {
 
 /// The single-file mode's usage line (`luau-lifter --help` lists the folder
 /// subcommands).
-const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [--script-name NAME] \
+const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--pro] [--clean-comments] \
 [--strict-no-synthetic-control] [--allow-certified-dispatcher] [--dont-reuse-var] \
 [--no-synth-helpers] [--assume-no-nan] [--assume-standard-libraries] \
-[--synthesize-arithmetic-loops]\n       luau-lifter --help";
+[--synthesize-arithmetic-loops]\n       luau-lifter v3 <file|decompile-folder|validate-folder> [options]\n       luau-lifter v3 --help";
 
 /// Report a bad invocation and exit 2. The process-wide quiet panic hook
 /// swallows panic messages, so an `expect` here exited 101 with nothing said.
@@ -429,6 +433,7 @@ fn run_single_file() {
     let Some(file_name) = args.next() else { usage_error("expected a bytecode file") };
     let mut key = 1;
     let mut encoded = false;
+    let mut output = None;
     let mut script_name: Option<String> = None;
     let mut stats_json = None;
     let mut options = luau_lifter::DecompileOptions::default();
@@ -438,6 +443,9 @@ fn run_single_file() {
             "-e" => {
                 key = 203;
                 encoded = true;
+            }
+            "-o" | "--output" => {
+                output = Some(args.next().unwrap_or_else(|| usage_error("--output requires a path")));
             }
             "--dont-reuse-var" => options.dont_reuse_var = true,
             "--no-synth-helpers" => options.no_synth_helpers = true,
@@ -478,12 +486,25 @@ fn run_single_file() {
     if let Some(path) = stats_json {
         luau_lifter::stats::enable(path, file_name.clone());
     }
-    let bytecode = std::fs::read(&file_name).unwrap_or_else(|error| {
+    let file = std::fs::read(&file_name).unwrap_or_else(|error| {
         eprintln!("error: cannot read {file_name}: {error}");
         std::process::exit(2);
     });
-    let mut result =
-        luau_lifter::try_decompile_bytecode_with_options(&bytecode, key, script_name.as_deref(), options);
+    let mut scratch = Vec::new();
+    let payload = tovek_v3::saved::payload(&file, &mut scratch);
+    let bytecode = match tovek_v3::saved::bytecode(&file, payload) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        other => {
+            eprintln!("error: {file_name}: {}", other.err().as_deref().unwrap_or("no bytecode in it"));
+            finish(1);
+        }
+    };
+    let (actual, mut result) = tovek_v3::saved::by_key(&bytecode, key, |candidate| {
+        luau_lifter::try_decompile_bytecode_with_options(&bytecode, candidate, script_name.as_deref(), options)
+    });
+    if encoded && actual != key {
+        eprintln!("{}", tovek_v3::saved::another_key(actual, key));
+    }
     // Roblox client bytecode (from getscriptbytecode) encodes its opcodes;
     // without -e, a file the plain key cannot read is read once more with
     // the Roblox key before giving up.
@@ -496,7 +517,16 @@ fn run_single_file() {
         result = Ok(source);
     }
     match result {
-        Ok(source) => println!("{source}"),
+        Ok(source) => {
+            if let Some(path) = output {
+                if let Err(error) = std::fs::write(&path, source) {
+                    eprintln!("error: cannot write {path}: {error}");
+                    finish(2);
+                }
+            } else {
+                println!("{source}");
+            }
+        }
         Err(err) => {
             eprintln!("{err}");
             finish(1);
